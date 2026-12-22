@@ -192,10 +192,10 @@ func TestCommentPreservation(t *testing.T) {
   int x;
 }`,
 			expected: `void test() {
-  /*
-   * Comment inside function
-   */
-  int x;
+    /*
+     * Comment inside function
+     */
+    int x;
 }
 `,
 		},

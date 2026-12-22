@@ -3,6 +3,8 @@ package formatter
 import (
 	"fmt"
 	"strings"
+
+	"github.com/readper/lpcfmt/internal/ast"
 )
 
 const heredocPlaceholderPrefix = "__LPCFMT_HEREDOC_"
@@ -161,9 +163,45 @@ func findHeredocClose(src string, start int, marker string) int {
 func restoreHeredocs(src string, originals []string) string {
 	for i, original := range originals {
 		placeholder := fmt.Sprintf(`"%s%d__"`, heredocPlaceholderPrefix, i)
-		src = strings.Replace(src, placeholder, original, 1)
+		pos := strings.Index(src, placeholder)
+		if pos < 0 {
+			continue
+		}
+		rest := src[pos+len(placeholder):]
+		if strings.HasSuffix(original, "\n") {
+			rest = reindentAfterHeredoc(src[:pos], rest)
+		}
+		src = src[:pos] + original + rest
 	}
 	return src
+}
+
+// reindentAfterHeredoc 處理 heredoc 結尾標記之後那段行首空白。
+//
+// 格式化時 heredoc 被換成單行的佔位字串，結尾標記後原本另起一行的 ");" 會跟佔位字串
+// 併成同一行，它的行首空白（常常是 tab）因此不會被重新縮排。還原後這段空白變成新一行的
+// 行首，這裡把它改成：收尾括號對齊 heredoc 開頭那一行，其他內容再縮一層。
+func reindentAfterHeredoc(before, rest string) string {
+	ws := 0
+	for ws < len(rest) && (rest[ws] == ' ' || rest[ws] == '\t') {
+		ws++
+	}
+	if ws == 0 || ws >= len(rest) || rest[ws] == '\n' || rest[ws] == '\r' {
+		return rest
+	}
+	lineStart := strings.LastIndex(before, "\n") + 1
+	line := before[lineStart:]
+	n := 0
+	for n < len(line) && (line[n] == ' ' || line[n] == '\t') {
+		n++
+	}
+	indent := line[:n]
+	switch rest[ws] {
+	case ')', ']', '}':
+	default:
+		indent += strings.Repeat(" ", ast.ReindentSize)
+	}
+	return indent + rest[ws:]
 }
 
 func isIdentStart(c byte) bool {
