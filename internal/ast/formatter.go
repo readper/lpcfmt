@@ -194,7 +194,12 @@ func (f *Formatter) formatFunction(fn *Function) {
 func (f *Formatter) formatBlock(block *Block) {
 	// If we have the original source lines, emit them verbatim to preserve comments.
 	if block.RawLines != nil {
-		for _, line := range block.RawLines {
+		lines := block.RawLines
+		// 重新縮排成每層 4 個空格；遇到無法確定的情況（括號不平衡等）維持原樣
+		if re, ok := ReindentBlockLines(lines, ReindentSize); ok {
+			lines = re
+		}
+		for _, line := range lines {
 			f.writeln(line)
 		}
 		return
