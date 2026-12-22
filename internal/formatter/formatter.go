@@ -1,6 +1,9 @@
 package formatter
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Format formats LPC source code.
 //
@@ -19,8 +22,8 @@ func Format(src string) (string, error) {
 	rawBytes := []byte(src)
 	utf8src, wasBig5, err := decodeIfBig5(rawBytes)
 	if err != nil {
-		// Cannot decode — return original unchanged.
-		return src, nil
+		// Cannot decode — return original unchanged, and say so.
+		return src, fmt.Errorf("%w: %v", ErrEncoding, err)
 	}
 	// Build round-trip map so we can re-encode to the same Big5 code points.
 	var rtMap map[rune][]byte
@@ -49,7 +52,7 @@ func Format(src string) (string, error) {
 	if wasBig5 {
 		big5bytes, err := encodeToBig5Canonical(result, rtMap)
 		if err != nil {
-			return src, nil
+			return src, err
 		}
 		return string(big5bytes), nil
 	}

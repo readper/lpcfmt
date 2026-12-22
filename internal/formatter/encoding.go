@@ -1,12 +1,20 @@
 package formatter
 
 import (
+	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding/traditionalchinese"
 	"golang.org/x/text/transform"
 )
+
+// ErrEncoding 表示檔案無法在不損壞內容的情況下處理 Big5 編碼，此時 Format
+// 會把原檔原樣交還並回傳這個錯誤，讓呼叫端知道檔案「沒有被格式化」，
+// 而不是悄悄當成成功。
+var ErrEncoding = errors.New("encoding")
 
 // big5BackslashPlaceholder is a Unicode Private Use Area codepoint used to
 // represent the extra 0x5C byte that fix_big5_escape.py inserts after Big5
@@ -24,133 +32,163 @@ import (
 // Choosing U+E001 (first Private Use Area slot after U+E000):
 //   - Not encoded by any Big5 code-point, so it cannot appear in source files.
 //   - Not a special character in the ANTLR grammar or in Go strings.
-const big5BackslashPlaceholder = ''
+const big5BackslashPlaceholder = '\ue001'
 
-// decodeIfBig5 converts Big5-encoded bytes to a UTF-8 string.
-// If the input is already valid UTF-8 it is returned unchanged and
-// wasEncoded is false.
+// 位元組佔位字元：Go 的 Big5 解碼器無法「解碼後再編回相同位元組」的雙位元組
+// （cp950 擴充字的重複對應、被截斷或損壞的位元組），以及孤立的高位元組
+// （0x80、0xFF，或後面不是合法尾位元組的前導位元組），都不能當成一般字元處理，
+// 否則編回去位元組會變、甚至吃掉旁邊的引號。改用 Plane 15 私用區的碼位原樣帶著：
 //
-// Big5 "許/功/蓋" fix: the sequence [b1, 0x5C, 0x5C] (a Big5 char whose
-// second byte is 0x5C followed by the extra 0x5C from fix_big5_escape.py) is
-// decoded as [rune + big5BackslashPlaceholder] rather than [rune + '\'].
-// This prevents ANTLR from seeing a bare '\' inside a string literal, which
-// would cause a spurious token-recognition error and potentially corrupt the
-// string on re-encode.
+//	U+F0000 + b          單一位元組
+//	U+F0000 + (b1<<8|b2) 雙位元組（b1 >= 0x81，所以一定 > 0xFF，不會與單一位元組撞）
+//
+// 碼位完全由位元組決定，不需要任何對照表，編碼時反推即可。
+const bytePlaceholderBase = 0xF0000
+
+func isBytePlaceholder(r rune) bool {
+	return r >= bytePlaceholderBase && r <= bytePlaceholderBase+0xFEFE
+}
+
+// big5PairTable[b1][b2] 為該雙位元組「解碼後再編碼仍是原本兩個位元組」時的字元，
+// 否則為 0。只建一次。
+var (
+	big5PairOnce  sync.Once
+	big5PairTable [256][256]rune
+)
+
+func buildBig5PairTable() {
+	dec := traditionalchinese.Big5.NewDecoder()
+	enc := traditionalchinese.Big5.NewEncoder()
+	for b1 := 0x81; b1 <= 0xFE; b1++ {
+		for b2 := 0x40; b2 <= 0xFE; b2++ {
+			if !isBig5Trail(byte(b2)) {
+				continue
+			}
+			pair := []byte{byte(b1), byte(b2)}
+			d, _, err := transform.String(dec, string(pair))
+			if err != nil || d == "" || strings.ContainsRune(d, '\uFFFD') {
+				continue
+			}
+			if r, n := utf8.DecodeRuneInString(d); n == len(d) && r != utf8.RuneError {
+				if e, _, err := transform.String(enc, d); err == nil && e == string(pair) {
+					big5PairTable[b1][b2] = r
+				}
+			}
+		}
+	}
+}
+
+func isBig5Trail(b byte) bool { return (b >= 0x40 && b <= 0x7E) || (b >= 0xA1 && b <= 0xFE) }
+
+// decodeIfBig5 converts Big5-encoded bytes to a UTF-8 string, 每個位元組都能
+// 無損還原（見 encodeToBig5Canonical）：
+//   - 正常的雙位元組字 → 對應的 Unicode 字元
+//   - [b1, 0x5C, 0x5C]（fix_big5_escape.py 的額外反斜線）→ 字元 + big5BackslashPlaceholder
+//   - 其他無法安全來回的位元組 → bytePlaceholderBase 系列私用區字元
+//
+// 這樣 ANTLR 永遠看不到 U+FFFD，也不會因為一個壞位元組吃掉旁邊的引號。
 func decodeIfBig5(data []byte) (utf8str string, wasEncoded bool, err error) {
 	if utf8.Valid(data) {
 		return string(data), false, nil
 	}
+	big5PairOnce.Do(buildBig5PairTable)
 
-	// Fast path: if no [b1>=0x81, 0x5C, 0x5C] pattern exists, use the
-	// standard stream decoder (avoids per-pair allocations).
-	hasFix := false
-	for i := 0; i+2 < len(data); i++ {
-		if data[i] >= 0x81 && data[i] <= 0xFE && data[i+1] == 0x5C && data[i+2] == 0x5C {
-			hasFix = true
-			break
-		}
-	}
-	if !hasFix {
-		decoded, _, err := transform.String(traditionalchinese.Big5.NewDecoder(), string(data))
-		if err != nil {
-			return string(data), false, err
-		}
-		return decoded, true, nil
-	}
-
-	// Slow path: byte-by-byte scan so we can intercept [b1, 0x5C, 0x5C].
 	var buf strings.Builder
-	buf.Grow(len(data))
+	buf.Grow(len(data) + len(data)/4)
 	for i := 0; i < len(data); {
 		b := data[i]
-		if b >= 0x81 && b <= 0xFE && i+1 < len(data) {
-			pair := data[i : i+2]
-			decoded, _, e := transform.String(traditionalchinese.Big5.NewDecoder(), string(pair))
-			if e == nil && len(decoded) > 0 {
-				buf.WriteString(decoded)
-				secondByte := data[i+1]
+		if b < 0x80 {
+			buf.WriteByte(b)
+			i++
+			continue
+		}
+		if b == 0x80 || b == 0xFF {
+			buf.WriteRune(bytePlaceholderBase + rune(b))
+			i++
+			continue
+		}
+		// 0x81..0xFE：前導位元組
+		if i+1 < len(data) && isBig5Trail(data[i+1]) {
+			b2 := data[i+1]
+			if r := big5PairTable[b][b2]; r != 0 {
+				buf.WriteRune(r)
 				i += 2
-				if secondByte == 0x5C && i < len(data) && data[i] == 0x5C {
-					// Extra 0x5C from fix_big5_escape.py: substitute placeholder
-					// so ANTLR never sees a bare '\' in a string literal.
+				if b2 == 0x5C && i < len(data) && data[i] == 0x5C {
+					// fix_big5_escape.py 插入的額外 0x5C
 					buf.WriteRune(big5BackslashPlaceholder)
 					i++
 				}
 				continue
 			}
+			// 合法的前導＋尾位元組，但 Go 無法無損來回：兩個位元組一起原樣帶著
+			buf.WriteRune(bytePlaceholderBase + rune(b)<<8 | rune(b2))
+			i += 2
+			continue
 		}
-		buf.WriteByte(b)
+		// 孤立的前導位元組（後面不是合法尾位元組，或已到檔尾）：只帶這一個，
+		// 後面的字元（可能是引號）照常處理。
+		buf.WriteRune(bytePlaceholderBase + rune(b))
 		i++
 	}
 	return buf.String(), true, nil
 }
 
-// buildRoundTripMap scans Big5 bytes and records, for each decoded rune, the
-// first Big5 byte pair that produced it.  This lets encodeToBig5Canonical
-// reproduce the exact same bytes as the original file.
+// buildRoundTripMap 保留給舊呼叫端：記錄每個字元對應的原始雙位元組。
+// 現在 decodeIfBig5 保證每個字元都能無損還原，所以編碼已不依賴它。
 func buildRoundTripMap(data []byte) map[rune][]byte {
 	m := make(map[rune][]byte)
-	for i := 0; i < len(data); {
+	big5PairOnce.Do(buildBig5PairTable)
+	for i := 0; i+1 < len(data); {
 		b := data[i]
-		if b < 0x80 {
-			i++
-			continue
-		}
-		// Big5 double-byte: consume 2 bytes
-		if i+1 >= len(data) {
-			break
-		}
-		pair := data[i : i+2]
-		decoded, _, err := transform.String(traditionalchinese.Big5.NewDecoder(), string(pair))
-		if err == nil && len(decoded) > 0 {
-			r, _ := utf8.DecodeRuneInString(decoded)
-			if r != utf8.RuneError {
-				if _, exists := m[r]; !exists {
-					cp := make([]byte, 2)
-					copy(cp, pair)
-					m[r] = cp
+		if b >= 0x81 && b <= 0xFE && isBig5Trail(data[i+1]) {
+			if r := big5PairTable[b][data[i+1]]; r != 0 {
+				if _, ok := m[r]; !ok {
+					m[r] = []byte{b, data[i+1]}
 				}
 			}
+			i += 2
+			continue
 		}
-		i += 2
+		i++
 	}
 	return m
 }
 
-// encodeToBig5 converts a UTF-8 string back to Big5 bytes, using rtMap to
-// preserve the original code-point positions for any rune that was seen in
-// the source file.  Pass a nil rtMap to use the Go encoder's default mapping.
+// encodeToBig5 converts a UTF-8 string back to Big5 bytes (no placeholders).
 func encodeToBig5(src string) ([]byte, error) {
 	encoded, _, err := transform.String(traditionalchinese.Big5.NewEncoder(), src)
-	return []byte(encoded), err
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrEncoding, err)
+	}
+	return []byte(encoded), nil
 }
 
-func encodeToBig5Canonical(src string, rtMap map[rune][]byte) ([]byte, error) {
-	if len(rtMap) == 0 {
-		return encodeToBig5(src)
-	}
+// encodeToBig5Canonical 把 decodeIfBig5 產生的字串編回 Big5：佔位字元還原成
+// 原本的位元組，其餘字元交給標準編碼器。rtMap 已不需要（保留參數只為相容）。
+// 任何無法編碼的字元都回傳 ErrEncoding，不會靜默放棄。
+func encodeToBig5Canonical(src string, _ map[rune][]byte) ([]byte, error) {
 	out := make([]byte, 0, len(src))
+	enc := traditionalchinese.Big5.NewEncoder()
 	for _, r := range src {
-		// Placeholder inserted by decodeIfBig5 for the extra 0x5C from
-		// fix_big5_escape.py: write back as a literal backslash byte.
-		if r == big5BackslashPlaceholder {
-			out = append(out, 0x5C)
-			continue
-		}
-		if r < 0x80 {
+		switch {
+		case r < 0x80:
 			out = append(out, byte(r))
-			continue
+		case r == big5BackslashPlaceholder:
+			out = append(out, 0x5C)
+		case isBytePlaceholder(r):
+			v := r - bytePlaceholderBase
+			if v <= 0xFF {
+				out = append(out, byte(v))
+			} else {
+				out = append(out, byte(v>>8), byte(v))
+			}
+		default:
+			s, _, err := transform.String(enc, string(r))
+			if err != nil {
+				return nil, fmt.Errorf("%w: 無法編碼字元 %U: %v", ErrEncoding, r, err)
+			}
+			out = append(out, s...)
 		}
-		if orig, ok := rtMap[r]; ok {
-			out = append(out, orig...)
-			continue
-		}
-		// Fall back to standard encoder for runes not seen in original.
-		s, _, err := transform.String(traditionalchinese.Big5.NewEncoder(), string(r))
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, []byte(s)...)
 	}
 	return out, nil
 }
