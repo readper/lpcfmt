@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"bytes"
 	"flag"
 	"fmt"
@@ -39,16 +40,37 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
+		if syntaxFailures > 0 {
+			os.Exit(1)
+		}
 		return
 	}
 
 	// Process files/directories from arguments
 	for _, path := range flag.Args() {
 		if err := processPath(path); err != nil {
+			if errors.Is(err, formatter.ErrSyntax) {
+				reportSyntax(path, err)
+				continue
+			}
 			fmt.Fprintf(os.Stderr, "Error processing %s: %v\n", path, err)
 			os.Exit(1)
 		}
 	}
+
+	// 有檔案無法解析（未被格式化）：以非零結束碼告知呼叫端
+	if syntaxFailures > 0 {
+		os.Exit(1)
+	}
+}
+
+// syntaxFailures counts files that could not be parsed and were left unformatted.
+var syntaxFailures int
+
+// reportSyntax prints a warning for an unparseable file and counts it.
+func reportSyntax(path string, err error) {
+	syntaxFailures++
+	fmt.Fprintf(os.Stderr, "lpcfmt: %s: 無法解析，未格式化: %v\n", path, err)
 }
 
 func processStdin() error {
@@ -58,6 +80,12 @@ func processStdin() error {
 	}
 
 	formatted, err := formatter.Format(string(src))
+	if errors.Is(err, formatter.ErrSyntax) {
+		// 原樣輸出，讓管線不會拿到空內容；同時回報失敗
+		fmt.Print(formatted)
+		reportSyntax("<stdin>", err)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -93,6 +121,9 @@ func processFile(filename string) error {
 
 	formatted, err := formatter.Format(string(src))
 	if err != nil {
+		if errors.Is(err, formatter.ErrSyntax) {
+			return err
+		}
 		return fmt.Errorf("formatting error: %w", err)
 	}
 
@@ -138,7 +169,14 @@ func processDirectory(dirname string) error {
 
 		ext := filepath.Ext(path)
 		if ext == ".lpc" || ext == ".c" {
-			return processFile(path)
+			if err := processFile(path); err != nil {
+				if errors.Is(err, formatter.ErrSyntax) {
+					// 一個檔案解析失敗不中斷其他檔案
+					reportSyntax(path, err)
+					return nil
+				}
+				return err
+			}
 		}
 
 		return nil

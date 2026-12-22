@@ -237,6 +237,7 @@ constant : constant '|' constant
            | constant L_NE constant
            | constant L_ORDER constant
            | constant '<' constant
+           | constant '>' constant
            | constant L_LSH constant
            | constant L_RSH constant
            | constant '+' constant
@@ -266,6 +267,7 @@ expr0    : ref lvalue
            | expr0 L_NE expr0
            | expr0 L_ORDER expr0
            | expr0 '<' expr0
+           | expr0 '>' expr0
            | expr0 L_LSH expr0
            | expr0 L_RSH expr0
            | expr0 '+' expr0
