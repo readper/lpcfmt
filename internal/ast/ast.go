@@ -86,6 +86,9 @@ type Function struct {
 	IsSemi             bool // true if just declaration (no body)
 	Comments           []*Comment
 	OpenBraceOnSameLine bool // true if original had K&R style: "func() {"
+	// HeaderComment 是函式標頭（定義的 ")" 後，或原型宣告的 ";" 後）同一行的註解，
+	// 含它前面原有的空白，例如 "//說明" 或 " /* 說明 */"。沒有則為空字串。
+	HeaderComment string
 }
 
 func (f *Function) node()       {}

@@ -62,6 +62,10 @@ func (b *Builder) VisitProgram(ctx *parser.ProgramContext) interface{} {
 
 		startLine := startToken.GetLine() // 1-based
 		stopLine := stopToken.GetLine()   // 1-based
+		// 原型宣告後面的跨行註解：它佔的行屬於這個 definition，不能再被當成下一個的前置行
+		if fn, isFn := d.(*Function); isFn && fn.IsSemi {
+			stopLine += strings.Count(fn.HeaderComment, "\n")
+		}
 
 		leading := b.gapLines(prevStopLine+1, startLine-1)
 		prog.LeadingLines = append(prog.LeadingLines, leading)
@@ -312,6 +316,8 @@ func (b *Builder) VisitFunction(ctx *parser.FunctionContext) interface{} {
 			if ctx.Identifier() != nil && blockCtx.GetStart() != nil && ctx.Identifier().GetStart() != nil {
 				fn.OpenBraceOnSameLine = blockCtx.GetStart().GetLine() == ctx.Identifier().GetStart().GetLine()
 			}
+			// ")" 到 "{" 之間若只有空白和註解（行尾、獨立一行、跨行、大括號同行都算），整段保留
+			fn.HeaderComment = b.commentsBetween(b.closeParenToken(ctx), blockCtx.GetStart())
 			if result := b.Visit(blockCtx); result != nil {
 				if block, ok := result.(*Block); ok {
 					fn.Body = block
@@ -320,10 +326,134 @@ func (b *Builder) VisitFunction(ctx *parser.FunctionContext) interface{} {
 		} else {
 			// Just a semicolon
 			fn.IsSemi = true
+			// 原型宣告 ";" 後的行尾註解（可跨行）
+			fn.HeaderComment = b.trailingComment(ctx.Block_or_semi().GetStop())
 		}
 	}
 
 	return fn
+}
+
+// closeParenToken 回傳函式標頭最後一個 ")" token（block_or_semi 之前的那個）。
+func (b *Builder) closeParenToken(ctx *parser.FunctionContext) antlr.Token {
+	var last antlr.Token
+	for _, child := range ctx.GetChildren() {
+		if tn, ok := child.(antlr.TerminalNode); ok && tn.GetText() == ")" {
+			last = tn.GetSymbol()
+		}
+	}
+	return last
+}
+
+// skipSpaceAndComments 從 runes[i] 起略過空白與註解，回傳停下的位置。
+// stopAtNewline 為 true 時遇到換行就停（用在行尾註解）。
+// 回傳的 sawComment 表示中間有沒有略過任何註解；未結束的 /* 回傳 ok=false。
+func skipSpaceAndComments(runes []rune, i int, stopAtNewline bool) (pos int, sawComment bool, ok bool) {
+	for i < len(runes) {
+		c := runes[i]
+		switch {
+		case c == '\n':
+			if stopAtNewline {
+				return i, sawComment, true
+			}
+			i++
+		case c == ' ' || c == '\t' || c == '\r':
+			i++
+		case c == '/' && i+1 < len(runes) && runes[i+1] == '/':
+			sawComment = true
+			for i < len(runes) && runes[i] != '\n' {
+				i++
+			}
+		case c == '/' && i+1 < len(runes) && runes[i+1] == '*':
+			sawComment = true
+			i += 2
+			closed := false
+			for i+1 < len(runes) {
+				if runes[i] == '*' && runes[i+1] == '/' {
+					i += 2
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return i, sawComment, false
+			}
+		default:
+			return i, sawComment, true
+		}
+	}
+	return i, sawComment, true
+}
+
+// trailingComment 回傳 tok（原型宣告的 ";"）後面的行尾註解，含它前面的空白、去掉行尾空白。
+// 可以是 "//..."、同一行的 "/* */"，也可以是從這一行開始、跨到後面幾行的 "/* ... */"。
+// 若註解後面同一行還有程式碼，就不是單純的行尾註解，回傳空字串。
+func (b *Builder) trailingComment(tok antlr.Token) string {
+	if tok == nil || tok.GetLine() < 1 || tok.GetLine() > len(b.srcLines) {
+		return ""
+	}
+	// 從 tok 後面到檔尾，一起交給 skipSpaceAndComments（讓跨行註解能走完）
+	first := []rune(b.srcLines[tok.GetLine()-1])
+	from := tok.GetColumn() + len([]rune(tok.GetText()))
+	if from > len(first) {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(string(first[from:]))
+	for ln := tok.GetLine() + 1; ln <= len(b.srcLines); ln++ {
+		sb.WriteString("\n")
+		sb.WriteString(b.srcLines[ln-1])
+	}
+	runes := []rune(sb.String())
+	pos, saw, ok := skipSpaceAndComments(runes, 0, true)
+	if !ok || !saw {
+		return ""
+	}
+	// 註解走完後，同一行不能還有程式碼
+	if pos < len(runes) && runes[pos] != '\n' {
+		return ""
+	}
+	return strings.TrimRight(string(runes[:pos]), " \t\r\n")
+}
+
+// commentsBetween 回傳 from 到 to 兩個 token 之間的原文（去掉行尾空白）。
+// 只有在中間只含空白和註解、而且至少有一個註解時才回傳，否則回傳空字串。
+func (b *Builder) commentsBetween(from, to antlr.Token) string {
+	if from == nil || to == nil || len(b.srcLines) == 0 {
+		return ""
+	}
+	fl, tl := from.GetLine(), to.GetLine()
+	if fl < 1 || tl > len(b.srcLines) || fl > tl {
+		return ""
+	}
+	fc := from.GetColumn() + len([]rune(from.GetText()))
+	tc := to.GetColumn()
+	var sb strings.Builder
+	for ln := fl; ln <= tl; ln++ {
+		line := []rune(b.srcLines[ln-1])
+		lo, hi := 0, len(line)
+		if ln == fl {
+			lo = fc
+		}
+		if ln == tl {
+			hi = tc
+		}
+		if lo > len(line) || hi > len(line) || lo > hi {
+			return ""
+		}
+		sb.WriteString(string(line[lo:hi]))
+		if ln < tl {
+			sb.WriteString("\n")
+		}
+	}
+	text := sb.String()
+	runes := []rune(text)
+	pos, saw, ok := skipSpaceAndComments(runes, 0, false)
+	if !ok || !saw || pos != len(runes) {
+		return ""
+	}
+	return strings.TrimRight(text, " \t\r\n")
 }
 
 // VisitBlock builds a Block node

@@ -175,12 +175,14 @@ func (f *Formatter) formatFunction(fn *Function) {
 
 	// Body
 	if fn.IsSemi {
-		f.writeln(";")
+		f.write(";")
+		f.writeln(fn.HeaderComment)
 	} else if fn.Body != nil {
 		if fn.OpenBraceOnSameLine {
+			f.write(fn.HeaderComment)
 			f.write(" ") // K&R style: "func() {"
 		} else {
-			f.writeln("") // Allman style: "func()\n{"
+			f.writeln(fn.HeaderComment) // Allman style: "func()\n{"，標頭後的註解留在同一行
 		}
 		f.formatBlock(fn.Body)
 	}
