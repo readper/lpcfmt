@@ -89,8 +89,16 @@ func extractHeredocs(src string) (processed string, originals []string) {
 				j++
 			}
 			marker := src[i+1 : j]
-			if j < n && src[j] == '\n' {
-				if closeEnd := findHeredocClose(src, j+1, marker); closeEnd != -1 {
+			// 開頭 @MARKER 後面接換行；CRLF 檔案是 "\r\n"
+			nl := j
+			for nl < n && (src[nl] == ' ' || src[nl] == '\t') {
+				nl++ // MudOS 容許 @MARKER 後面有空白才換行
+			}
+			if nl < n && src[nl] == '\r' {
+				nl++
+			}
+			if nl < n && src[nl] == '\n' {
+				if closeEnd := findHeredocClose(src, nl+1, marker); closeEnd != -1 {
 					original := src[i:closeEnd]
 					idx := len(originals)
 					originals = append(originals, original)

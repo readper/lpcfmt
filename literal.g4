@@ -83,7 +83,8 @@ SCharSequence
     ;
 fragment
 SChar
-    :   ~["\\\r\n]
+    // MudOS 允許字串內直接換行（WF 的 long 描述有此寫法），故不排除 \r \n
+    :   ~["\\]
     |   EscapeSequence
     |   '\\\n'   // Added line
     |   '\\\r\n' // Added line
@@ -160,7 +161,8 @@ HexadecimalFloatingConstant
 fragment
 FractionalConstant
     :   DigitSequence? '.' DigitSequence
-    |   DigitSequence '.'
+    // "8." 合法，但 "a[1..3]" 的 "1.." 要留給範圍運算子，故後面不可再接 '.'
+    |   DigitSequence '.' {p.GetInputStream().LA(1) != '.'}?
     ;
 
 fragment

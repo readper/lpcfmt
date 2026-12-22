@@ -87,6 +87,45 @@ func (b *Builder) VisitProgram(ctx *parser.ProgramContext) interface{} {
 	return prog
 }
 
+// sourceText 回傳語法節點在原始碼中的原樣文字（含空白、換行、註解）。
+// 找不到來源行時退回 token 串接的 GetText()。
+func (b *Builder) sourceText(ctx antlr.ParserRuleContext) string {
+	start, stop := ctx.GetStart(), ctx.GetStop()
+	if start == nil || stop == nil || len(b.srcLines) == 0 {
+		return ctx.GetText()
+	}
+	sl, sc := start.GetLine(), start.GetColumn()
+	el, ec := stop.GetLine(), stop.GetColumn()+len([]rune(stop.GetText()))
+	if sl < 1 || el > len(b.srcLines) || sl > el {
+		return ctx.GetText()
+	}
+	var sb strings.Builder
+	for ln := sl; ln <= el; ln++ {
+		line := []rune(b.srcLines[ln-1])
+		from, to := 0, len(line)
+		if ln == sl {
+			from = sc
+		}
+		if ln == el {
+			to = ec
+		}
+		if from > len(line) || to > len(line) || from > to {
+			return ctx.GetText()
+		}
+		sb.WriteString(string(line[from:to]))
+		if ln < el {
+			sb.WriteString("\n")
+		}
+	}
+	return sb.String()
+}
+
+// typeText 回傳型別的文字，token 之間保留一個空白。
+// GetText() 會把 "class coordinate" 串成 "classcoordinate"，產生無法再解析的程式碼。
+func (b *Builder) typeText(ctx antlr.ParserRuleContext) string {
+	return strings.Join(strings.Fields(b.sourceText(ctx)), " ")
+}
+
 // gapLines returns srcLines[startLine-1 : endLine] (1-based, inclusive),
 // with leading blank lines removed (the previous definition's trailing newline covers them).
 func (b *Builder) gapLines(startLine, endLine int) []string {
@@ -148,6 +187,9 @@ func (b *Builder) VisitInheritance(ctx *parser.InheritanceContext) interface{} {
 	// Get path
 	if ctx.String_con1() != nil {
 		inherit.Path = ctx.String_con1().GetText()
+	} else if ctx.L_IDENTIFIER() != nil {
+		// WF 以巨集當 inherit 對象，例如 inherit ROOM;
+		inherit.Path = ctx.L_IDENTIFIER().GetText()
 	}
 
 	return inherit
@@ -174,7 +216,7 @@ func (b *Builder) VisitVar(ctx *parser.VarContext) interface{} {
 
 		// Type
 		if typeCtx.Opt_basic_type() != nil {
-			varNode.Type = typeCtx.Opt_basic_type().GetText()
+			varNode.Type = b.typeText(typeCtx.Opt_basic_type())
 		}
 	}
 
@@ -184,9 +226,10 @@ func (b *Builder) VisitVar(ctx *parser.VarContext) interface{} {
 			Name: "",
 		}
 
-		// Check for pointer
+		// Check for pointer（每個變數各自判斷；string *a, b; 只有 a 是指標）
 		if nameCtx.Optional_star() != nil && nameCtx.Optional_star().GetText() == "*" {
 			varNode.IsPointer = true
+			name.IsPointer = true
 		}
 
 		// Get name
@@ -196,7 +239,8 @@ func (b *Builder) VisitVar(ctx *parser.VarContext) interface{} {
 
 		// Get initialization value
 		if nameCtx.L_ASSIGN() != nil && nameCtx.Expr0() != nil {
-			name.Value = nameCtx.Expr0().GetText()
+			// 照原始碼保留：GetText() 會把 token 直接串起來，丟掉空白、換行與註解
+			name.Value = b.sourceText(nameCtx.Expr0())
 		}
 
 		varNode.Names = append(varNode.Names, name)
@@ -226,7 +270,7 @@ func (b *Builder) VisitFunction(ctx *parser.FunctionContext) interface{} {
 
 		// Return type
 		if typeCtx.Opt_basic_type() != nil {
-			fn.ReturnType = typeCtx.Opt_basic_type().GetText()
+			fn.ReturnType = b.typeText(typeCtx.Opt_basic_type())
 		}
 	}
 
@@ -248,7 +292,7 @@ func (b *Builder) VisitFunction(ctx *parser.FunctionContext) interface{} {
 		for _, newArg := range ctx.Argument().Argument_list().AllNew_arg() {
 			arg := &Argument{}
 			if newArg.Arg_type() != nil {
-				arg.Type = newArg.Arg_type().GetText()
+				arg.Type = b.typeText(newArg.Arg_type())
 			}
 			if newArg.Optional_star() != nil && newArg.Optional_star().GetText() == "*" {
 				arg.IsPointer = true
@@ -515,7 +559,7 @@ func (b *Builder) VisitType_decl(ctx *parser.Type_declContext) interface{} {
 	var currentType string
 	for _, child := range children {
 		if basicTypeCtx, ok := child.(parser.IBasic_typeContext); ok {
-			currentType = basicTypeCtx.GetText()
+			currentType = b.typeText(basicTypeCtx)
 		} else if memberNameCtx, ok := child.(parser.IMember_nameContext); ok {
 			field := &Field{
 				Type:      currentType,
