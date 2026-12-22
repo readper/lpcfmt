@@ -119,7 +119,7 @@ preprocessor_invoke_arglist:
 preprocessor_invoke: L_IDENTIFIER
                     | L_IDENTIFIER '(' (preprocessor_invoke_arglist) ')';
 inheritance
-         : type_modifier_list L_INHERIT string_con1 ';';
+         : type_modifier_list L_INHERIT ( string_con1 | L_IDENTIFIER ) ';';
 real     : L_REAL;
 number   : L_NUMBER;
 optional_star
@@ -237,6 +237,7 @@ constant : constant '|' constant
            | constant L_NE constant
            | constant L_ORDER constant
            | constant '<' constant
+           | constant '>' constant
            | constant L_LSH constant
            | constant L_RSH constant
            | constant '+' constant
@@ -245,6 +246,7 @@ constant : constant '|' constant
            | constant '%' constant
            | constant '/' constant
            | '(' constant ')'
+           | L_IDENTIFIER   // WF 以巨集當 case 標籤，如 case SKILL_USAGE_ATTACK:
            | L_NUMBER
            | '-' L_NUMBER
            | L_NOT L_NUMBER
@@ -266,6 +268,7 @@ expr0    : ref lvalue
            | expr0 L_NE expr0
            | expr0 L_ORDER expr0
            | expr0 '<' expr0
+           | expr0 '>' expr0
            | expr0 L_LSH expr0
            | expr0 L_RSH expr0
            | expr0 '+' expr0
@@ -332,7 +335,8 @@ expr4    : ( (efun_override '(' expr_list ')'
                 | expr3 L_ARROW identifier '(' expr_list ')'
                 | '(' '*' comma_expr ')' '(' expr_list ')'
              ) | expr3
-            ) ( L_ARROW identifier
+            ) ( L_ARROW identifier '(' expr_list ')'
+                | L_ARROW identifier
                 | L_DOT identifier
                 | '[' comma_expr L_RANGE comma_expr ']'
                 | '[' '<' comma_expr L_RANGE comma_expr ']'
@@ -362,8 +366,11 @@ string_con1
            | '(' string_con1 ')' # StringConstInParen
            | string_con1 '+' string_con1 # StringConstPlus
            ;
+// WF 以巨集拼接字串：__DIR__"npc/x"、HIR"text"NOR。至少要有一個 L_STRING，
+// 單獨的識別字仍是一般運算式。
 string_con2
-         : L_STRING+;
+         : L_IDENTIFIER* L_STRING ( L_STRING | L_IDENTIFIER )*
+           | L_IDENTIFIER L_IDENTIFIER+ ( L_STRING | L_IDENTIFIER )*;   // NOR CYN 這種巨集相接
 class_init
          : identifier ':' expr0;
 opt_class_init

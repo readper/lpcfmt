@@ -89,8 +89,16 @@ func extractHeredocs(src string) (processed string, originals []string) {
 				j++
 			}
 			marker := src[i+1 : j]
-			if j < n && src[j] == '\n' {
-				if closeEnd := findHeredocClose(src, j+1, marker); closeEnd != -1 {
+			// 開頭 @MARKER 後面接換行；CRLF 檔案是 "\r\n"
+			nl := j
+			for nl < n && (src[nl] == ' ' || src[nl] == '\t') {
+				nl++ // MudOS 容許 @MARKER 後面有空白才換行
+			}
+			if nl < n && src[nl] == '\r' {
+				nl++
+			}
+			if nl < n && src[nl] == '\n' {
+				if closeEnd := findHeredocClose(src, nl+1, marker); closeEnd != -1 {
 					original := src[i:closeEnd]
 					idx := len(originals)
 					originals = append(originals, original)
@@ -108,9 +116,17 @@ func extractHeredocs(src string) (processed string, originals []string) {
 	return b.String(), originals
 }
 
-// findHeredocClose searches for a line that is exactly `marker` starting from
-// position `start`. Returns the position just after the closing marker line
-// (including its trailing \n), or -1 if not found.
+// findHeredocClose searches for the line that closes the heredoc: a line that
+// begins with `marker` and where the marker is not immediately followed by an
+// identifier character (so `LONGER text` does not close an `@LONG` heredoc).
+// This matches how the MudOS driver ends a heredoc, and covers the dominant
+// style in WF code where the closing marker shares its line with the rest of
+// the statement, e.g. `LONG);`.
+//
+// Returns the position at which the heredoc literal ends, or -1 if not found:
+//   - marker alone on its line: just after the line's trailing \n (as before);
+//   - marker followed by other text (`LONG);`): just after the marker, leaving
+//     the remainder of the line (`);`) in the source for the formatter.
 func findHeredocClose(src string, start int, marker string) int {
 	i := start
 	n := len(src)
@@ -120,11 +136,18 @@ func findHeredocClose(src string, start int, marker string) int {
 		for i < n && src[i] != '\n' {
 			i++
 		}
-		if src[lineStart:i] == marker {
-			if i < n { // consume the \n
-				i++
+		line := src[lineStart:i]
+		if strings.HasPrefix(line, marker) {
+			rest := line[len(marker):]
+			if rest == "" {
+				if i < n { // consume the \n
+					i++
+				}
+				return i
 			}
-			return i
+			if !isIdentChar(rest[0]) {
+				return lineStart + len(marker)
+			}
 		}
 		if i < n {
 			i++ // skip \n

@@ -70,8 +70,9 @@ func (v *Variable) String() string {
 
 // VarName represents a single variable name with optional initialization
 type VarName struct {
-	Name  string
-	Value string // empty if no initialization
+	Name      string
+	IsPointer bool   // 這個變數自己帶 *（string *a, b; 中只有 a）
+	Value     string // empty if no initialization
 }
 
 // Function represents a function definition

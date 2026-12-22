@@ -107,15 +107,13 @@ func (f *Formatter) formatVariable(v *Variable) {
 		f.write(" ")
 	}
 
-	// Pointer
-	if v.IsPointer {
-		f.write("*")
-	}
-
-	// Variable names
+	// Variable names（* 屬於各個變數，不是整個宣告）
 	for i, name := range v.Names {
 		if i > 0 {
 			f.write(", ")
+		}
+		if name.IsPointer {
+			f.write("*")
 		}
 		f.write(name.Name)
 		if name.Value != "" {

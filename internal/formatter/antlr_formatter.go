@@ -1,6 +1,8 @@
 package formatter
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/antlr4-go/antlr/v4"
@@ -8,11 +10,22 @@ import (
 	"github.com/readper/lpcfmt/parser"
 )
 
+// ErrSyntax is returned (wrapped) when the source cannot be parsed. The
+// original source is returned unchanged alongside it, so callers must not
+// treat the output as formatted.
+var ErrSyntax = errors.New("syntax error")
+
 // FormatWithANTLR formats LPC source code using the ANTLR parser and AST
 func FormatWithANTLR(src string) (string, error) {
 	// Create lexer
 	input := antlr.NewInputStream(src)
 	lexer := parser.NewlpcLexer(input)
+
+	// Lexer errors (unrecognised characters) must count as failures: the lexer
+	// silently drops what it cannot tokenise, which could otherwise lose code.
+	lexer.RemoveErrorListeners()
+	errorListener := &formatErrorListener{errors: []string{}}
+	lexer.AddErrorListener(errorListener)
 
 	// Create token stream
 	stream := antlr.NewCommonTokenStream(lexer, antlr.TokenDefaultChannel)
@@ -22,7 +35,6 @@ func FormatWithANTLR(src string) (string, error) {
 
 	// Add error listener
 	p.RemoveErrorListeners()
-	errorListener := &formatErrorListener{errors: []string{}}
 	p.AddErrorListener(errorListener)
 
 	// Parse the program
@@ -30,9 +42,8 @@ func FormatWithANTLR(src string) (string, error) {
 
 	// Check for parsing errors
 	if len(errorListener.errors) > 0 {
-		// Return error with the original source
-		// In the future, we could provide better error messages
-		return src, nil // Return original source if parsing fails
+		return src, fmt.Errorf("%w: %s (共 %d 個錯誤)", ErrSyntax,
+			errorListener.errors[0], len(errorListener.errors))
 	}
 
 	// Build AST from parse tree
@@ -54,5 +65,5 @@ type formatErrorListener struct {
 }
 
 func (l *formatErrorListener) SyntaxError(recognizer antlr.Recognizer, offendingSymbol interface{}, line, column int, msg string, e antlr.RecognitionException) {
-	l.errors = append(l.errors, msg)
+	l.errors = append(l.errors, fmt.Sprintf("line %d:%d %s", line, column, msg))
 }

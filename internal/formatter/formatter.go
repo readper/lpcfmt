@@ -1,5 +1,7 @@
 package formatter
 
+import "errors"
+
 // Format formats LPC source code.
 //
 // It handles two MudOS-specific concerns before delegating to the ANTLR
@@ -32,6 +34,11 @@ func Format(src string) (string, error) {
 	// 3. Format with ANTLR.
 	formatted, err := FormatWithANTLR(processed)
 	if err != nil {
+		if errors.Is(err, ErrSyntax) {
+			// Unparseable: hand back the original source plus the error so the
+			// caller can tell the file was NOT formatted.
+			return src, err
+		}
 		return src, nil
 	}
 
