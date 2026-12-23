@@ -70,6 +70,18 @@ func (b *Builder) VisitProgram(ctx *parser.ProgramContext) interface{} {
 		leading := b.gapLines(prevStopLine+1, startLine-1)
 		prog.LeadingLines = append(prog.LeadingLines, leading)
 
+		// 定義起點之前、同一行的單獨識別字（例如 `array get_word()`、`STRING f()` 的
+		// array／型別巨集）會被剖析成獨立的 preprocessor_invoke，不屬於 def，
+		// 也不在前置行裡，原本會被整個丟掉。併入定義的修飾詞以保留，順序不變。
+		if prefix := b.sameLinePrefix(startToken); prefix != "" {
+			switch n := d.(type) {
+			case *Function:
+				n.Modifiers = append([]string{prefix}, n.Modifiers...)
+			case *Variable:
+				n.Modifiers = append([]string{prefix}, n.Modifiers...)
+			}
+		}
+
 		// For single-line non-Function definitions that contain inline comments,
 		// store the raw source line so it is emitted verbatim (preserving inline comments).
 		rawLine := ""
@@ -128,6 +140,25 @@ func (b *Builder) sourceText(ctx antlr.ParserRuleContext) string {
 // GetText() 會把 "class coordinate" 串成 "classcoordinate"，產生無法再解析的程式碼。
 func (b *Builder) typeText(ctx antlr.ParserRuleContext) string {
 	return strings.Join(strings.Fields(b.sourceText(ctx)), " ")
+}
+
+// sameLinePrefix 回傳 tok 所在行、tok 之前的文字（去頭尾空白）。含註解就視為不是
+// 型別前綴而回傳空字串（避免把註解塞進修飾詞）。
+func (b *Builder) sameLinePrefix(tok antlr.Token) string {
+	ln := tok.GetLine()
+	if ln < 1 || ln > len(b.srcLines) {
+		return ""
+	}
+	line := []rune(b.srcLines[ln-1])
+	col := tok.GetColumn()
+	if col <= 0 || col > len(line) {
+		return ""
+	}
+	prefix := strings.TrimSpace(string(line[:col]))
+	if prefix == "" || strings.Contains(prefix, "//") || strings.Contains(prefix, "/*") || strings.Contains(prefix, "*/") {
+		return ""
+	}
+	return prefix
 }
 
 // gapLines returns srcLines[startLine-1 : endLine] (1-based, inclusive),
